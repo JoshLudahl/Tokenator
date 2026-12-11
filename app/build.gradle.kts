@@ -23,8 +23,8 @@ configure<ApplicationExtension> {
         applicationId = "com.token.tokenator"
         minSdk = 32
         targetSdk = target
-        versionCode = 79
-        versionName = "2026.11.12"
+        versionCode = 80
+        versionName = "2026.12.10"
 
         testInstrumentationRunner = "com.token.tokenator.HiltAndroidJUnitRunner"
         testInstrumentationRunnerArguments.putAll(mutableMapOf("clearPackageData" to "true"))
