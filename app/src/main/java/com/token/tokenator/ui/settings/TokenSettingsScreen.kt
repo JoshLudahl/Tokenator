@@ -1,5 +1,7 @@
 package com.token.tokenator.ui.settings
 
+import android.content.Context
+import android.content.ContextWrapper
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -36,9 +38,11 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,12 +52,18 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.fragment.app.FragmentActivity
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.token.tokenator.R
 import com.token.tokenator.model.SettingsItem
 import com.token.tokenator.model.Type
 import com.token.tokenator.navigation.Navigator
+import com.token.tokenator.utilities.BiometricAuth
+import com.token.tokenator.utilities.Encryption
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -67,8 +77,68 @@ fun TokenSettingsScreen(
     val switchNoRepeat by viewModel.switchNoRepeat.collectAsStateWithLifecycle()
     val switchBiometric by viewModel.switchBiometric.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val activity = remember(context) { context.findFragmentActivity() }
+    val isBiometricChangeInProgress by viewModel.isBiometricChangeInProgress.collectAsStateWithLifecycle()
+    var authenticating by remember { mutableStateOf(false) }
+    val biometricInProgress = authenticating || isBiometricChangeInProgress
 
     var passphraseText by remember(passphrase) { mutableStateOf(passphrase?.phrase ?: "") }
+
+    /**
+     * Turning biometric unlock on or off rewrites every saved password under a different Keystore
+     * key, so the user authenticates first and the switch only moves once the rewrite succeeded.
+     */
+    fun onBiometricToggle(checked: Boolean) {
+        val host = activity
+        if (biometricInProgress) return
+        if (host == null) {
+            Toast.makeText(context, R.string.biometric_unavailable, Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (checked && !BiometricAuth.canAuthenticate(host)) {
+            Toast.makeText(context, R.string.biometric_unavailable, Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        authenticating = true
+        scope.launch {
+            try {
+                if (checked) {
+                    // Create the auth-bound key before the prompt so the prompt can unlock it.
+                    withContext(Dispatchers.IO) { Encryption.ensureBiometricKey() }
+                }
+                val authenticated =
+                    BiometricAuth.promptForVaultKey(
+                        activity = host,
+                        title = context.getString(R.string.tokenator),
+                        subtitle = context.getString(R.string.biometric_protect_vault),
+                    )
+                if (authenticated) {
+                    // Keep the switch disabled until the view model reports the migration result.
+                    if (checked) viewModel.enableBiometric() else viewModel.disableBiometric()
+                } else {
+                    authenticating = false
+                }
+            } catch (e: Exception) {
+                authenticating = false
+                Toast.makeText(context, R.string.biometric_migration_failed, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.biometricChangeResult.collect { result ->
+            authenticating = false
+            val message =
+                when (result) {
+                    BiometricChangeResult.ENABLED -> R.string.biometric_enabled
+                    BiometricChangeResult.DISABLED -> R.string.biometric_disabled
+                    BiometricChangeResult.FAILED -> R.string.biometric_migration_failed
+                }
+            Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+        }
+    }
 
     val groupedCharacters =
         remember(allCharacters) {
@@ -260,8 +330,9 @@ fun TokenSettingsScreen(
                     Row(
                         modifier =
                             Modifier
-                                .clickable { viewModel.updateBiometric(!switchBiometric) }
-                                .padding(16.dp),
+                                .clickable(enabled = !biometricInProgress) {
+                                    onBiometricToggle(!switchBiometric)
+                                }.padding(16.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
@@ -272,7 +343,8 @@ fun TokenSettingsScreen(
                         )
                         Switch(
                             checked = switchBiometric,
-                            onCheckedChange = { viewModel.updateBiometric(it) },
+                            onCheckedChange = { onBiometricToggle(it) },
+                            enabled = !biometricInProgress,
                             thumbContent =
                                 if (switchBiometric) {
                                     {
@@ -414,3 +486,10 @@ private fun SectionHeaderWithButton(
         }
     }
 }
+
+private tailrec fun Context.findFragmentActivity(): FragmentActivity? =
+    when (this) {
+        is FragmentActivity -> this
+        is ContextWrapper -> baseContext.findFragmentActivity()
+        else -> null
+    }

@@ -7,7 +7,6 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import com.token.tokenator.database.settingsitem.SettingsItemDao
 import com.token.tokenator.database.settingsitem.SettingsItemDatabase
 import com.token.tokenator.database.settingsitem.SettingsItemRepository
-import com.token.tokenator.database.token.TokenDao
 import com.token.tokenator.database.token.TokenDatabase
 import com.token.tokenator.database.token.TokenRepository
 import dagger.Module
@@ -50,11 +49,7 @@ object DataSourceModule {
 
     @Singleton
     @Provides
-    fun providesTokenDao(database: TokenDatabase) = database.tokenDao()
-
-    @Singleton
-    @Provides
-    fun providesTokenRepository(tokenDao: TokenDao) = TokenRepository(tokenDao)
+    fun providesTokenRepository(database: TokenDatabase) = TokenRepository(database)
 
     @Singleton
     @Provides

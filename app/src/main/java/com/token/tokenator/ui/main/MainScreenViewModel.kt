@@ -9,6 +9,7 @@ import androidx.lifecycle.viewModelScope
 import com.token.tokenator.BuildConfig
 import com.token.tokenator.database.settingsitem.SettingsItemRepository
 import com.token.tokenator.database.token.TokenRepository
+import com.token.tokenator.di.DataStoreBiometric
 import com.token.tokenator.di.DataStoreLowercase
 import com.token.tokenator.di.DataStoreNoRepeat
 import com.token.tokenator.di.DataStoreNumeric
@@ -56,6 +57,7 @@ class MainScreenViewModel
         @DataStoreUppercase var uppercase: String,
         @DataStorePassPhraseIncluded var includePassphrase: String,
         @DataStoreSortOrder private var sortOrderKey: String,
+        @DataStoreBiometric private var biometricKey: String,
     ) : ViewModel() {
         var version: String
         val token: StateFlow<String>
@@ -276,32 +278,41 @@ class MainScreenViewModel
             token: String,
             login: String? = null,
         ) {
-            try {
-                // val encryptedName = Encryption.encrypt(passwordName) ?: "No name"
-                val encryptedToken = Encryption.encrypt(token)
-                val encryptedLogin =
-                    login?.trim()?.let {
-                        if (it.isNotEmpty()) {
-                            Encryption.encrypt(it)
-                        } else {
-                            null
-                        }
-                    }
+            viewModelScope.launch(Dispatchers.IO) {
+                try {
+                    val inserted =
+                        repository.withVaultLock {
+                            val useBiometricKey =
+                                DataPref.readDataStore(biometricKey, dataStore)?.toBoolean() ?: false
+                            val encryptedToken = Encryption.encrypt(token, useBiometricKey)
+                            val trimmedLogin = login?.trim()
+                            val encryptedLogin =
+                                trimmedLogin?.let {
+                                    if (it.isNotEmpty()) {
+                                        Encryption.encrypt(it, useBiometricKey)
+                                    } else {
+                                        null
+                                    }
+                                }
+                            val loginFailed = trimmedLogin?.isNotEmpty() == true && encryptedLogin == null
 
-                encryptedToken?.let {
-                    viewModelScope.launch(Dispatchers.IO) {
-                        repository.insert(
-                            Token(
-                                title = passwordName,
-                                token = it,
-                                login = encryptedLogin,
-                            ),
-                        )
-                        Log.i("DATABASE", "Saved to database")
-                    }
+                            if (encryptedToken != null && !loginFailed) {
+                                repository.insertLocked(
+                                    Token(
+                                        title = passwordName,
+                                        token = encryptedToken,
+                                        login = encryptedLogin,
+                                    ),
+                                )
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                    if (!inserted) Log.e("Error:", "Could not encrypt token")
+                } catch (e: Exception) {
+                    Log.e("Error:", e.message.toString())
                 }
-            } catch (e: Exception) {
-                Log.i("Error:", e.message.toString())
             }
         }
     }

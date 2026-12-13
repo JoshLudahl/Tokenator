@@ -13,7 +13,7 @@ Easily generate a password ranging from 8-100 characters. Easy, so easy.
 * No ads
 * No special permissions
 * No tracking of any kind
-* No data collecting (outside of general performance for crashes, ANRs, etc.)
+* No data collecting
 
 ## Features include:
 * Clean interface
@@ -25,7 +25,7 @@ Easily generate a password ranging from 8-100 characters. Easy, so easy.
 * Customize which characters to use 
 * Save the generated password
 * The passwords are encrypted before saving to your device
-* Security toggle for using a PIN or Biometric Authentication to unlock the application
+* Security toggle for using a PIN or Biometric Authentication to unlock the application and the encryption key that protects saved passwords
 * Easy-to-use password generator manager for managing your saved passwords
 
 You couldn't ask for a better and easier way to generate and save passwords! Welcome to the Tokenator, the easiest password generator and manager on the market.

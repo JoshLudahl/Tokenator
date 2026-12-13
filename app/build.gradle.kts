@@ -4,9 +4,6 @@ import org.jlleitschuh.gradle.ktlint.reporter.ReporterType
 plugins {
     alias(libs.plugins.androidApplication)
     alias(libs.plugins.hilt)
-    alias(libs.plugins.googleServices)
-    alias(libs.plugins.firebaseCrashlytics)
-    alias(libs.plugins.firebasePerf)
     alias(libs.plugins.ktlint)
     alias(libs.plugins.ksp)
     alias(libs.plugins.kotlin.serialization)
@@ -140,10 +137,6 @@ dependencies {
     implementation(libs.hilt.android)
     ksp(libs.hilt.android.compiler)
     ksp(libs.androidx.hilt.compiler)
-
-    // Firebase
-    // Import the BoM for the Firebase platform
-    implementation(platform(libs.firebase.bom))
 
     // For instrumented tests.
     androidTestImplementation(libs.hilt.android.testing)

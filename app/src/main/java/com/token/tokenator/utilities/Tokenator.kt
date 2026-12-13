@@ -1,11 +1,15 @@
 package com.token.tokenator.utilities
 
-import android.util.Log
 import com.token.tokenator.model.Type
-import kotlin.random.Random
-import kotlin.random.nextInt
+import java.security.SecureRandom
 
 object Tokenator {
+    /**
+     * Every random value used to build a password comes from this cryptographically secure
+     * generator. Do not replace it with kotlin.random.Random: that is a seeded, predictable PRNG.
+     */
+    private val secureRandom = SecureRandom()
+
     private val arrayOfSpecialCharacters =
         arrayListOf(
             33,
@@ -60,13 +64,10 @@ object Tokenator {
 
         var isValidated = false
         while (!isValidated) {
-            Log.d("Token:", "Clearing current token")
             sb.clear()
 
-            Log.d("Token:", "Adding phrase")
             sb.append(includePhrase)
             if (includePhrase.length >= length) return includePhrase
-            Log.d("Token:", "Generating new token.")
             val token =
                 generateTokenString(
                     excludedCharacters = excludedCharacters,
@@ -77,16 +78,9 @@ object Tokenator {
                 )
             sb.append(token)
 
-            Log.d("Token:", "Checking if need to validate new token")
-
             val phraseLengthAndLength = includePhrase.length + length
-            Log.d("Token: phrase and length", "$phraseLengthAndLength")
-
             val totalMinusExcludedSize = TOTAL_CHARACTERS - excludedCharacters.size
-            Log.d("Token: totesMinus", "$totalMinusExcludedSize")
-
             val phraseLengthAndTypeListSize = includePhrase.length + includesTypesList.size
-            Log.d("Token: ippitl", "$phraseLengthAndTypeListSize")
 
             isValidated =
                 if (
@@ -94,7 +88,6 @@ object Tokenator {
                     phraseLengthAndTypeListSize > length &&
                     includePhrase.length + 1 != length
                 ) {
-                    Log.d("Token: validating", token)
                     isValidated(
                         token = sb,
                         typeList = includesTypesList,
@@ -131,7 +124,6 @@ object Tokenator {
                     }
                 }
             }
-            Log.i("Token: ", "$token")
             looper++
         }
         return token.toString()
@@ -146,8 +138,8 @@ object Tokenator {
     }
 
     private fun shuffleAndGetChar(typeList: MutableList<Type>): String {
-        typeList.shuffle()
-        return when (typeList[0]) {
+        // MutableList.shuffle() uses kotlin.random.Random, so pick the index with SecureRandom.
+        return when (typeList[secureRandom.nextInt(typeList.size)]) {
             Type.LOWERCASE -> generateRandomLowercaseLetter()
             Type.NUMERIC -> generateRandomNumber()
             Type.UPPERCASE -> generateRandomUppercaseLetter()
@@ -185,7 +177,7 @@ object Tokenator {
     private fun getRandomNumber(
         lowerBound: Int,
         upperBound: Int,
-    ): Int = Random.nextInt(lowerBound..upperBound)
+    ): Int = secureRandom.nextInt(upperBound - lowerBound + 1) + lowerBound
 
     private fun generateRandomNumber(): Int = getRandomNumber(0, 9)
 

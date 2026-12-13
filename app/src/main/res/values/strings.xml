@@ -129,6 +129,11 @@
     <string name="no_login_saved">No login saved</string>
     <string name="use_custom_phrase">Use custom phrase</string>
     <string name="biometric_auth">Biometric / PIN Authentication</string>
+    <string name="biometric_protect_vault">Authenticate to protect your saved passwords</string>
+    <string name="biometric_enabled">Biometric unlock enabled. Your saved passwords were re-encrypted.</string>
+    <string name="biometric_disabled">Biometric unlock disabled. Your saved passwords were re-encrypted.</string>
+    <string name="biometric_migration_failed">Could not re-encrypt your saved passwords. Nothing was changed.</string>
+    <string name="biometric_unavailable">Biometric or device credential authentication is not available on this device.</string>
     <string name="active_characters">Active Characters</string>
     <string name="uppercase">Uppercase</string>
     <string name="lowercase">Lowercase</string>

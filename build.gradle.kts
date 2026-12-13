@@ -10,9 +10,6 @@ plugins {
     alias(libs.plugins.ksp) apply false
     alias(libs.plugins.ktlint)
     alias(libs.plugins.hilt) apply false
-    alias(libs.plugins.googleServices) apply false
-    alias(libs.plugins.firebaseCrashlytics) apply false
-    alias(libs.plugins.firebasePerf) apply false
 }
 
 tasks.register("clean", Delete::class) {

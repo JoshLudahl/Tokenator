@@ -8,8 +8,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
-import androidx.biometric.BiometricManager
-import androidx.biometric.BiometricPrompt
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -21,11 +20,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
-import androidx.core.content.ContextCompat
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.ui.NavDisplay
@@ -51,8 +54,16 @@ import com.token.tokenator.ui.settings.AppearanceScreen
 import com.token.tokenator.ui.settings.SettingsScreen
 import com.token.tokenator.ui.settings.TokenSettingsScreen
 import com.token.tokenator.ui.theme.AppTheme
+import com.token.tokenator.utilities.BiometricAuth
+import com.token.tokenator.utilities.Encryption
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/** How often the foreground UI verifies that the auth-bound key has not expired. */
+private const val BIOMETRIC_RECHECK_MILLIS = 10_000L
 
 @AndroidEntryPoint
 class MainActivity : FragmentActivity() {
@@ -103,20 +114,24 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        // If the vault key's authentication window expired while the app was in the background,
+        // hide the vault again; the normal lock screen then asks for authentication once more.
+        lifecycleScope.launch {
+            val unlocked = withContext(Dispatchers.IO) { Encryption.isBiometricKeyUnlocked() }
+            if (!unlocked && isAuthenticated && mainViewModel.isBiometricEnabled.value == true) {
+                isAuthenticated = false
+            }
+        }
+    }
+
     @Composable
     fun TokenatorApp() {
         val isOnboardingCompleted by onboardingViewModel.isOnboardingCompleted.collectAsState()
         val isBiometricEnabled by mainViewModel.isBiometricEnabled.collectAsState()
-        val context = LocalContext.current
 
-        val canAuthenticate =
-            remember {
-                val biometricManager = BiometricManager.from(context)
-                biometricManager.canAuthenticate(
-                    BiometricManager.Authenticators.BIOMETRIC_STRONG or
-                        BiometricManager.Authenticators.DEVICE_CREDENTIAL,
-                ) == BiometricManager.BIOMETRIC_SUCCESS
-            }
+        val canAuthenticate = remember { BiometricAuth.canAuthenticate(this) }
 
         if (isOnboardingCompleted == null || isBiometricEnabled == null) {
             Surface(
@@ -126,51 +141,8 @@ class MainActivity : FragmentActivity() {
             return
         }
 
-        if (isBiometricEnabled == true && !isAuthenticated && canAuthenticate) {
-            val executor = remember { ContextCompat.getMainExecutor(context) }
-            val biometricPrompt =
-                remember {
-                    BiometricPrompt(
-                        this,
-                        executor,
-                        object : BiometricPrompt.AuthenticationCallback() {
-                            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                                super.onAuthenticationSucceeded(result)
-                                isAuthenticated = true
-                            }
-
-                            override fun onAuthenticationError(
-                                errorCode: Int,
-                                errString: CharSequence,
-                            ) {
-                                super.onAuthenticationError(errorCode, errString)
-                                if (errorCode == BiometricPrompt.ERROR_USER_CANCELED ||
-                                    errorCode == BiometricPrompt.ERROR_NEGATIVE_BUTTON
-                                ) {
-                                    finish()
-                                }
-                            }
-                        },
-                    )
-                }
-
-            val promptInfo =
-                remember {
-                    BiometricPrompt.PromptInfo
-                        .Builder()
-                        .setTitle(getString(R.string.tokenator))
-                        .setSubtitle(getString(R.string.authenticate_title))
-                        .setAllowedAuthenticators(
-                            BiometricManager.Authenticators.BIOMETRIC_STRONG or
-                                BiometricManager.Authenticators.DEVICE_CREDENTIAL,
-                        ).build()
-                }
-
-            LaunchedEffect(Unit) {
-                biometricPrompt.authenticate(promptInfo)
-            }
-        }
-
+        // Navigation state stays composed while the vault is locked so that toggling biometric
+        // unlock cannot reset the back stack or cancel the migration running in the settings screen.
         val startRoute = if (isOnboardingCompleted == true) Route.Main else Route.Onboarding
         val topLevelRoutes =
             remember(isOnboardingCompleted) {
@@ -200,10 +172,94 @@ class MainActivity : FragmentActivity() {
                 entry<Route.Onboarding> { OnboardingScreen(navigator) }
             }
 
-        NavDisplay(
-            entries = navigationState.toEntries(entryProvider),
-            onBack = { navigator.goBack() },
-        )
+        val isLocked = isBiometricEnabled == true && !isAuthenticated && canAuthenticate
+
+        // Re-lock as soon as the key's authentication window expires, otherwise foreground reads
+        // would silently fail. onResume handles expiry while the app is in the background.
+        val lifecycleOwner = LocalLifecycleOwner.current
+        LaunchedEffect(isBiometricEnabled, isAuthenticated, lifecycleOwner) {
+            if (isBiometricEnabled == true && isAuthenticated) {
+                lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                    while (true) {
+                        delay(BIOMETRIC_RECHECK_MILLIS)
+                        val unlocked =
+                            withContext(Dispatchers.IO) { Encryption.isBiometricKeyUnlocked() }
+                        if (!unlocked) {
+                            isAuthenticated = false
+                            break
+                        }
+                    }
+                }
+            }
+        }
+
+        if (isLocked) {
+            // The authentication-bound key is only usable inside its authentication window, so an
+            // expired window means the user has to authenticate again before any password is shown.
+            LaunchedEffect(Unit) {
+                if (BiometricAuth.wasRecentlyAuthenticated()) {
+                    // The settings screen just prompted to enable biometric unlock; don't ask again.
+                    isAuthenticated = true
+                } else {
+                    val authenticated =
+                        BiometricAuth.promptForVaultKey(
+                            activity = this@MainActivity,
+                            title = getString(R.string.tokenator),
+                            subtitle = getString(R.string.authenticate_title),
+                        )
+                    if (authenticated) {
+                        isAuthenticated = true
+                    } else {
+                        finish()
+                    }
+                }
+            }
+        }
+
+        // Repair an interrupted enable/disable. The pre-auth pass can clear a stale preference when
+        // the auth-bound key is gone; the post-unlock pass can finish a partial re-encryption.
+        LaunchedEffect(isBiometricEnabled) {
+            if (isBiometricEnabled == true) {
+                mainViewModel.reconcileVaultMode()
+            }
+        }
+
+        LaunchedEffect(isAuthenticated) {
+            if (isAuthenticated && isBiometricEnabled == true) {
+                mainViewModel.reconcileVaultMode()
+            }
+        }
+
+        Box(modifier = Modifier.fillMaxSize()) {
+            Box(
+                // Hide the vault from accessibility services while the lock screen is up.
+                modifier = if (isLocked) Modifier.clearAndSetSemantics {} else Modifier,
+            ) {
+                NavDisplay(
+                    entries = navigationState.toEntries(entryProvider),
+                    onBack = { if (!isLocked) navigator.goBack() },
+                )
+            }
+
+            if (isLocked) {
+                Surface(
+                    modifier =
+                        Modifier
+                            .fillMaxSize()
+                            .pointerInput(Unit) {
+                                // Swallow input so the vault behind the lock screen stays inert.
+                                awaitPointerEventScope {
+                                    while (true) {
+                                        awaitPointerEvent(PointerEventPass.Initial)
+                                            .changes
+                                            .forEach { it.consume() }
+                                    }
+                                }
+                            },
+                    color = MaterialTheme.colorScheme.background,
+                ) {}
+            }
+        }
     }
 
     private fun checkIsUpdateAvailable() {

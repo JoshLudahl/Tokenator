@@ -7,6 +7,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.token.tokenator.database.settingsitem.SettingsItemRepository
 import com.token.tokenator.database.token.TokenRepository
+import com.token.tokenator.di.DataStoreBiometric
 import com.token.tokenator.di.DataStoreLowercase
 import com.token.tokenator.di.DataStoreNoRepeat
 import com.token.tokenator.di.DataStoreNumeric
@@ -47,6 +48,7 @@ class PasswordDetailViewModel
         @DataStoreSpecialCharacters private val specialCharactersKey: String,
         @DataStoreUppercase private val uppercaseKey: String,
         @DataStorePassPhraseIncluded private val includePassphraseKey: String,
+        @DataStoreBiometric private val biometricKey: String,
     ) : ViewModel() {
         val token: StateFlow<Token?>
             field = MutableStateFlow<Token?>(null)
@@ -97,43 +99,52 @@ class PasswordDetailViewModel
         ) {
             viewModelScope.launch(Dispatchers.IO) {
                 try {
-                    val encryptedToken = Encryption.encrypt(tokenValue)
-                    val encryptedLogin =
-                        login?.trim()?.let {
-                            if (it.isNotEmpty()) {
-                                Encryption.encrypt(it)
-                            } else {
-                                null
+                    val savedDate =
+                        tokenRepository.withVaultLock<String?> {
+                            val currentToken = token.value ?: return@withVaultLock null
+                            if (tokenValue.isEmpty()) return@withVaultLock null
+                            val useBiometricKey =
+                                DataPref.readDataStore(biometricKey, dataStore)?.toBoolean() ?: false
+                            val encryptedToken =
+                                Encryption.encrypt(tokenValue, useBiometricKey) ?: return@withVaultLock null
+                            val trimmedLogin = login?.trim()
+                            val encryptedLogin =
+                                trimmedLogin?.let {
+                                    if (it.isNotEmpty()) {
+                                        Encryption.encrypt(it, useBiometricKey)
+                                    } else {
+                                        null
+                                    }
+                                }
+                            if (trimmedLogin?.isNotEmpty() == true && encryptedLogin == null) {
+                                return@withVaultLock null
                             }
-                        }
 
-                    if (encryptedToken != null) {
-                        val currentToken = token.value
-                        if (currentToken != null) {
                             val date = Date().toString()
-                            val updatedToken =
+                            tokenRepository.updateTokenLocked(
                                 currentToken.copy(
                                     title = passwordName,
                                     token = encryptedToken,
                                     login = encryptedLogin,
                                     date = date,
-                                )
-                            tokenRepository.updateToken(updatedToken)
-
-                            token.value =
-                                currentToken.copy(
-                                    title = passwordName,
-                                    token = tokenValue,
-                                    login = login,
-                                    date = date,
-                                )
-                            shouldShowWarning.value = isOldPassword(date)
-                            _updateStatus.emit(true)
-                            Log.i("DATABASE", "Saved to database")
+                                ),
+                            )
+                            date
                         }
+
+                    if (savedDate != null) {
+                        token.value =
+                            token.value?.copy(
+                                title = passwordName,
+                                token = tokenValue,
+                                login = login,
+                                date = savedDate,
+                            )
+                        shouldShowWarning.value = isOldPassword(savedDate)
+                        _updateStatus.emit(true)
                     } else {
-                        _updateStatus.emit(false)
                         Log.e(TOKENATOR_TAG, "Encryption failed")
+                        _updateStatus.emit(false)
                     }
                 } catch (e: Exception) {
                     Log.e("Error:", e.message.toString())

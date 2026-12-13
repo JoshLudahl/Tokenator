@@ -14,13 +14,23 @@ import com.token.tokenator.di.DataStorePassPhraseIncluded
 import com.token.tokenator.model.Passphrase
 import com.token.tokenator.model.SettingsItem
 import com.token.tokenator.utilities.DataPref
+import com.token.tokenator.utilities.Encryption
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
+
+enum class BiometricChangeResult {
+    ENABLED,
+    DISABLED,
+    FAILED,
+}
 
 @HiltViewModel
 class TokenSettingsViewModel
@@ -51,6 +61,12 @@ class TokenSettingsViewModel
 
         val switchBiometric: StateFlow<Boolean>
             field = MutableStateFlow(false)
+
+        private val _isBiometricChangeInProgress = MutableStateFlow(false)
+        val isBiometricChangeInProgress: StateFlow<Boolean> = _isBiometricChangeInProgress
+
+        private val _biometricChangeResult = MutableSharedFlow<BiometricChangeResult>()
+        val biometricChangeResult: SharedFlow<BiometricChangeResult> = _biometricChangeResult
 
         init {
             viewModelScope.launch {
@@ -101,10 +117,76 @@ class TokenSettingsViewModel
             }
         }
 
-        fun updateBiometric(checked: Boolean) {
-            switchBiometric.value = checked
-            viewModelScope.launch {
-                DataPref.saveDataStore(biometricKey, checked, dataStore)
+        /**
+         * Call only after the authentication-bound key has been unlocked (see BiometricAuth).
+         *
+         * The preference is written first and the whole operation holds the vault write lock, so an
+         * interrupted process leaves every still-legacy row readable and the next launch can finish
+         * the migration (see MainViewModel.reconcileVaultMode). Saves cannot interleave with it.
+         */
+        fun enableBiometric() {
+            if (_isBiometricChangeInProgress.value) return
+            _isBiometricChangeInProgress.value = true
+            viewModelScope.launch(Dispatchers.IO) {
+                var success = false
+                try {
+                    success =
+                        tokenRepository.withVaultLock {
+                            DataPref.saveDataStore(biometricKey, true, dataStore)
+                            tokenRepository.reEncryptAllLocked(useBiometricKey = true)
+                        }
+                } catch (e: Exception) {
+                    success = false
+                }
+
+                if (!success) {
+                    try {
+                        tokenRepository.withVaultLock {
+                            DataPref.saveDataStore(biometricKey, false, dataStore)
+                        }
+                    } catch (e: Exception) {
+                        // Best effort; startup reconciliation handles a stale preference.
+                    }
+                }
+
+                switchBiometric.value = success
+                _isBiometricChangeInProgress.value = false
+                _biometricChangeResult.emit(
+                    if (success) BiometricChangeResult.ENABLED else BiometricChangeResult.FAILED,
+                )
+            }
+        }
+
+        /**
+         * Re-encrypts every saved password back to the legacy key before the authentication-bound
+         * key is removed, so turning the setting off can never strand the vault. The vault write
+         * lock is held for the whole rewrite, so a concurrent save cannot land under the key being
+         * deleted. Call only after the authentication-bound key has been unlocked (see BiometricAuth).
+         */
+        fun disableBiometric() {
+            if (_isBiometricChangeInProgress.value) return
+            _isBiometricChangeInProgress.value = true
+            viewModelScope.launch(Dispatchers.IO) {
+                var success = false
+                try {
+                    success =
+                        tokenRepository.withVaultLock {
+                            val migrated = tokenRepository.reEncryptAllLocked(useBiometricKey = false)
+                            if (migrated) {
+                                Encryption.deleteBiometricKey()
+                                DataPref.saveDataStore(biometricKey, false, dataStore)
+                            }
+                            migrated
+                        }
+                } catch (e: Exception) {
+                    success = false
+                }
+
+                switchBiometric.value = if (success) false else true
+                _isBiometricChangeInProgress.value = false
+                _biometricChangeResult.emit(
+                    if (success) BiometricChangeResult.DISABLED else BiometricChangeResult.FAILED,
+                )
             }
         }
 
